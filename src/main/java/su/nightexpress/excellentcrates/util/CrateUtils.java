@@ -7,6 +7,7 @@ import org.jetbrains.annotations.NotNull;
 import su.nightexpress.excellentcrates.config.Config;
 import su.nightexpress.excellentcrates.config.Keys;
 import su.nightexpress.excellentcrates.crate.impl.Crate;
+import su.nightexpress.excellentcrates.hooks.NexoHook;
 import su.nightexpress.nightcore.util.*;
 import su.nightexpress.nightcore.util.bukkit.NightItem;
 import su.nightexpress.nightcore.util.text.night.NightMessage;
@@ -39,11 +40,43 @@ public class CrateUtils {
 
     @NotNull
     public static ItemStack removeCrateTags(@NotNull ItemStack itemStack) {
+        // Éviter ItemUtil.editMeta / setItemMeta : sur Paper 1.21+ ça strip item_model / CMD
+        // des items Nexo (clés papier → papier vanilla).
+        if (stripPdcDirect(itemStack)) {
+            return itemStack;
+        }
+        boolean hadVisual = NexoHook.hasVisualModel(itemStack);
+        String snapshot = hadVisual ? ItemNbt.compress(itemStack) : null;
         ItemUtil.editMeta(itemStack, meta -> {
             PDCUtil.remove(meta, Keys.crateId);
             PDCUtil.remove(meta, Keys.keyId);
         });
+        if (hadVisual && !NexoHook.hasVisualModel(itemStack) && snapshot != null && !snapshot.isBlank()) {
+            ItemStack restored = ItemNbt.decompress(snapshot);
+            if (restored != null && !restored.getType().isAir()) {
+                restored.setAmount(itemStack.getAmount());
+                stripPdcDirect(restored);
+                return restored;
+            }
+        }
         return itemStack;
+    }
+
+    private static boolean stripPdcDirect(@NotNull ItemStack itemStack) {
+        try {
+            var editPdc = ItemStack.class.getMethod("editPersistentDataContainer", java.util.function.Consumer.class);
+            editPdc.invoke(itemStack, (java.util.function.Consumer<org.bukkit.persistence.PersistentDataContainer>) pdc -> {
+                if (Keys.crateId != null) {
+                    pdc.remove(Keys.crateId);
+                }
+                if (Keys.keyId != null) {
+                    pdc.remove(Keys.keyId);
+                }
+            });
+            return true;
+        } catch (@SuppressWarnings("unused") ReflectiveOperationException | RuntimeException e) {
+            return false;
+        }
     }
 
     @NotNull

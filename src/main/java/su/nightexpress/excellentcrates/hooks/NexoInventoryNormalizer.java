@@ -7,7 +7,9 @@ import org.bukkit.inventory.PlayerInventory;
 import org.bukkit.inventory.meta.ItemMeta;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
+import su.nightexpress.excellentcrates.key.CrateKey;
 import su.nightexpress.excellentcrates.key.KeyManager;
+import su.nightexpress.excellentcrates.util.KeyStackStamp;
 
 import java.util.HashMap;
 import java.util.List;
@@ -18,6 +20,9 @@ import java.util.Optional;
 /**
  * Replaces Nexo items that no longer match {@link NexoHook#buildSingleton(String)} (component drift after
  * updates / plugins) so they stack again with freshly built Nexo stacks.
+ * <p>
+ * Never overwrites stacks that still have a visual model (keys → plain paper on join).
+ * Never mutates in place via stamp : always {@code setItem} with a clone.
  */
 public final class NexoInventoryNormalizer {
 
@@ -56,7 +61,8 @@ public final class NexoInventoryNormalizer {
     }
 
     /**
-     * Scans the player's main inventory (storage, armor, offhand) and replaces non-canonical Nexo stacks.
+     * Scans the player's main inventory (storage, armor, offhand) and replaces non-canonical Nexo stacks
+     * that have lost their texture.
      *
      * @return how many slots were rewritten
      */
@@ -73,51 +79,80 @@ public final class NexoInventoryNormalizer {
         int replaced = 0;
         for (int i = 0; i < contents.length; i++) {
             ItemStack stack = contents[i];
-            if (stack == null || stack.getType().isAir()) {
-                continue;
+            ItemStack fixed = tryFix(stack, canonById, keyManager);
+            if (fixed != null) {
+                inv.setItem(i, fixed);
+                replaced++;
             }
-            Optional<String> idOpt = NexoHook.resolveNexoRebuildId(stack);
-            if (idOpt.isEmpty()) {
-                continue;
-            }
-            String id = idOpt.get();
-            ItemStack canon = canonById.computeIfAbsent(id, NexoHook::buildSingleton);
-            if (canon == null || canon.getType().isAir()) {
-                continue;
-            }
-            ItemStack probe = stack.clone();
-            probe.setAmount(1);
-            if (canon.isSimilar(probe)) {
-                continue;
-            }
-            if (hasVisibleTextDifferingFromCanon(probe, canon)) {
-                continue;
-            }
-            ItemStack fixed = canon.clone();
-            fixed.setAmount(stack.getAmount());
-            keyManager.applyRegisteredKeyTagIfNexoMatch(fixed, id);
-            inv.setItem(i, fixed);
-            replaced++;
         }
         ItemStack cursor = player.getItemOnCursor();
-        if (cursor != null && !cursor.getType().isAir()) {
-            Optional<String> cursorId = NexoHook.resolveNexoRebuildId(cursor);
-            if (cursorId.isPresent()) {
-                String id = cursorId.get();
-                ItemStack canon = canonById.computeIfAbsent(id, NexoHook::buildSingleton);
-                if (canon != null && !canon.getType().isAir()) {
-                    ItemStack probe = cursor.clone();
-                    probe.setAmount(1);
-                    if (!canon.isSimilar(probe) && !hasVisibleTextDifferingFromCanon(probe, canon)) {
-                        ItemStack fixed = canon.clone();
-                        fixed.setAmount(cursor.getAmount());
-                        keyManager.applyRegisteredKeyTagIfNexoMatch(fixed, id);
-                        player.setItemOnCursor(fixed);
-                        replaced++;
-                    }
-                }
-            }
+        ItemStack fixedCursor = tryFix(cursor, canonById, keyManager);
+        if (fixedCursor != null) {
+            player.setItemOnCursor(fixedCursor);
+            replaced++;
         }
         return replaced;
+    }
+
+    /**
+     * @return fixed stack, or {@code null} if no change
+     */
+    private static @Nullable ItemStack tryFix(@Nullable ItemStack stack,
+                                              @NotNull Map<String, ItemStack> canonById,
+                                              @NotNull KeyManager keyManager) {
+        if (stack == null || stack.getType().isAir()) {
+            return null;
+        }
+        // Déjà texturé : ne jamais écraser (join / close inventaire / téléport).
+        if (NexoHook.hasVisualModel(stack)) {
+            return null;
+        }
+
+        // 1) Clé ExcellentCrates (PDC ou nexo:id) sans texture → rebuild depuis la définition.
+        CrateKey byTag = keyManager.getKeyByItem(stack);
+        if (byTag != null && !byTag.isVirtual()) {
+            ItemStack fromKey = byTag.getItemStack(false); // sans stamp destructif
+            if (fromKey != null && !fromKey.getType().isAir() && NexoHook.hasVisualModel(fromKey)) {
+                ItemStack fixed = fromKey.clone();
+                fixed.setAmount(stack.getAmount());
+                // Stamp best-effort sans strip ; sinon clone Nexo seul.
+                ItemStack stamped = KeyStackStamp.stamp(fixed, byTag);
+                if (NexoHook.hasVisualModel(stamped)) {
+                    return stamped;
+                }
+                return fixed;
+            }
+        }
+
+        Optional<String> idOpt = NexoHook.resolveNexoRebuildId(stack);
+        if (idOpt.isEmpty()) {
+            return null;
+        }
+        String id = idOpt.get();
+        ItemStack canon = canonById.computeIfAbsent(id, NexoHook::buildSingleton);
+        if (canon == null || canon.getType().isAir()) {
+            return null;
+        }
+        ItemStack probe = stack.clone();
+        probe.setAmount(1);
+        if (canon.isSimilar(probe)) {
+            return null;
+        }
+        if (!NexoHook.isSafeRebuildCanon(canon, probe, id)) {
+            return null;
+        }
+        if (hasVisibleTextDifferingFromCanon(probe, canon)) {
+            return null;
+        }
+        ItemStack fixed = canon.clone();
+        fixed.setAmount(stack.getAmount());
+        CrateKey key = keyManager.resolveSingletonPhysicalKeyForNexoId(id);
+        if (key != null) {
+            ItemStack stamped = KeyStackStamp.stamp(fixed, key);
+            if (NexoHook.hasVisualModel(stamped)) {
+                return stamped;
+            }
+        }
+        return fixed;
     }
 }

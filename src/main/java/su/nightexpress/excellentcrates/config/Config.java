@@ -236,10 +236,10 @@ public class Config {
     );
 
     public static final ConfigValue<Boolean> NEXO_NORMALIZE_LEGACY_STACKS_ON_JOIN = ConfigValue.create("Hooks.Nexo.Normalize_Legacy_Stacks.On_Player_Join",
-        true,
+        false,
         "When enabled, scans each player's inventory shortly after login and replaces Nexo items that no longer match",
         "the live Nexo builder output (fixes stacks that look identical but refuse to merge after updates).",
-        "No-op if Nexo is absent. Increase Delay_Ticks if items register late on boot."
+        "Default false: was unsafe with Nexo paper keys (CMD floats). Prefer /crates nexonormalize."
     );
 
     public static final ConfigValue<Integer> NEXO_NORMALIZE_LEGACY_STACKS_DELAY_TICKS = ConfigValue.create("Hooks.Nexo.Normalize_Legacy_Stacks.Delay_Ticks",
@@ -270,10 +270,11 @@ public class Config {
     );
 
     public static final ConfigValue<Boolean> NEXO_NORMALIZE_LEGACY_STACKS_ON_INVENTORY_CLOSE = ConfigValue.create("Hooks.Nexo.Normalize_Legacy_Stacks.On_Any_Inventory_Close",
-        true,
+        false,
         "When enabled, normalizes the player's inventory (and cursor) shortly after closing any GUI — required for",
         "virtual chest menus (Skript, DeluxeMenus, etc.) that are not world-backed block containers.",
-        "Uses debouncing: rapid close/reopen collapses to one scan."
+        "Uses debouncing: rapid close/reopen collapses to one scan.",
+        "Default false: teleport / crate close used to rewrite Nexo keys (paper) when stamp/CMD detection failed."
     );
 
     public static boolean isMilestonesEnabled() {

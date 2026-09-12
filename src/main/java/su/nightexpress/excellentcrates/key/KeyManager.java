@@ -4,7 +4,6 @@ import org.bukkit.Location;
 import org.bukkit.Material;
 import org.bukkit.World;
 import org.bukkit.entity.Player;
-import org.bukkit.inventory.ItemFlag;
 import org.bukkit.inventory.ItemStack;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
@@ -174,7 +173,13 @@ public class KeyManager extends AbstractManager<CratesPlugin> {
     @Nullable
     public CrateKey getKeyByItem(@NotNull ItemStack item) {
         String id = PDCUtil.getString(item, Keys.keyId).orElse(null);
-        return id == null ? null : this.getKeyById(id);
+        if (id != null) {
+            return this.getKeyById(id);
+        }
+        // Fallback Nexo : clés stampées impossible sans stripper le CMD → reconnaitre via nexo:id.
+        return NexoHook.resolveNexoRebuildId(item)
+            .map(this::resolveSingletonPhysicalKeyForNexoId)
+            .orElse(null);
     }
 
     /**
@@ -212,19 +217,22 @@ public class KeyManager extends AbstractManager<CratesPlugin> {
     }
 
     /**
-     * Ajoute {@link Keys#keyId} (et le même meta que {@link CrateKey#getItemStack()}) si Nexo correspond
-     * à exactement une clé physique enregistrée.
+     * Ajoute {@link Keys#keyId} sans stripper item_model / CMD.
+     * Préférer {@link #stampRegisteredKeyTagIfNexoMatch(ItemStack, String)} puis placer le résultat.
      */
     public void applyRegisteredKeyTagIfNexoMatch(@NotNull ItemStack stack, @NotNull String nexoItemId) {
-        CrateKey key = this.resolveSingletonPhysicalKeyForNexoId(nexoItemId);
-        if (key == null) {
-            return;
-        }
-        ItemUtil.editMeta(stack, meta -> {
-            meta.addItemFlags(ItemFlag.HIDE_ADDITIONAL_TOOLTIP);
-            meta.setMaxStackSize(key.isItemStackable() ? null : 1);
-            PDCUtil.set(meta, Keys.keyId, key.getId());
-        });
+        // Deprecated path : ne plus appeler setItemMeta (strip Nexo → papier).
+        // Les callers inventaire doivent utiliser stampRegisteredKeyTagIfNexoMatch et remplacer le slot.
+    }
+
+    /**
+     * Stamp sûr : retourne le stack à donner / setItem (ne pas repasser par setItemMeta).
+     * No-op pour les stacks Nexo (le PDC stamp casse custom_data / CMD).
+     */
+    @NotNull
+    public ItemStack stampRegisteredKeyTagIfNexoMatch(@NotNull ItemStack stack, @NotNull String nexoItemId) {
+        // Ne pas stamp : getKeyByItem résout déjà via nexo:id.
+        return stack;
     }
 
     @Nullable

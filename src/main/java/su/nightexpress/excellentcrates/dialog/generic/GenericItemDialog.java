@@ -85,7 +85,7 @@ public abstract class GenericItemDialog<T> extends Dialog<GenericItemDialog.Data
                 boolean replaceDesc = nbtHolder.getBoolean(JSON_REPLACE_DESCRIPTION).orElse(false);
                 boolean allowCustoms = !nbtHolder.getBoolean(JSON_USE_NBT, false);
 
-                AdaptedItem adapt = ItemHelper.adapt(itemStack, allowCustoms);
+                AdaptedItem adapt = this.adaptForSave(itemStack, allowCustoms);
                 if (replaceName && meta != null) {
                     this.setName(source, String.valueOf(ItemUtil.getNameSerialized(meta)));
                 }
@@ -96,5 +96,13 @@ public abstract class GenericItemDialog<T> extends Dialog<GenericItemDialog.Data
                 viewer.callback();
             });
         });
+    }
+
+    /**
+     * How the dialog persists the clicked stack. Keys override to prefer Nexo id-only storage.
+     */
+    @NotNull
+    protected AdaptedItem adaptForSave(@NotNull ItemStack itemStack, boolean allowCustoms) {
+        return ItemHelper.adapt(itemStack, allowCustoms);
     }
 }

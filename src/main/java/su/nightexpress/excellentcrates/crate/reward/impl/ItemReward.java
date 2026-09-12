@@ -121,7 +121,7 @@ public class ItemReward extends AbstractReward {
 
             if (provider instanceof NexoIdOnlyAdaptedItem nexoOnly) {
                 hasNexoReward = true;
-                this.plugin.getKeyManager().applyRegisteredKeyTagIfNexoMatch(itemStack, nexoOnly.nexoItemId());
+                itemStack = this.plugin.getKeyManager().stampRegisteredKeyTagIfNexoMatch(itemStack, nexoOnly.nexoItemId());
             }
 
             // Raw NBT rewards must match definitional items (e.g. Nexo base item) for stacking — never rewrite lore/name.

@@ -6,7 +6,6 @@ import org.bukkit.entity.HumanEntity;
 import org.bukkit.entity.Player;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.EventPriority;
-import org.bukkit.event.inventory.InventoryClickEvent;
 import org.bukkit.event.inventory.InventoryCloseEvent;
 import org.bukkit.event.inventory.InventoryOpenEvent;
 import org.bukkit.event.inventory.InventoryType;
@@ -30,11 +29,14 @@ import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
- * Runs {@link NexoInventoryNormalizer} on join, container use, and inventory close (virtual GUIs).
+ * Runs {@link NexoInventoryNormalizer} on join only (opt-in).
+ * <p>
+ * Inventory close / container open / click auto-normalize are hard-disabled: they fired on
+ * {@code /spawn}, crate open, and teleports, and rewrote Nexo keys into plain paper.
+ * Use {@code /crates nexonormalize} for a manual repair pass.
  */
 public final class NexoNormalizeTriggerListener extends AbstractListener<CratesPlugin> {
 
-    /** Debounce rapid inventory close/reopen (Skript menus) to a single delayed normalize. */
     private final Map<UUID, BukkitTask> pendingCloseNormalize = new ConcurrentHashMap<>();
 
     public NexoNormalizeTriggerListener(@NotNull CratesPlugin plugin) {
@@ -61,60 +63,16 @@ public final class NexoNormalizeTriggerListener extends AbstractListener<CratesP
 
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
     public void onInventoryOpen(InventoryOpenEvent event) {
-        if (!Config.NEXO_NORMALIZE_LEGACY_STACKS_ON_CONTAINER_OPEN.get()) {
-            return;
-        }
-        if (!(event.getPlayer() instanceof Player player)) {
-            return;
-        }
-        if (!isContainerViewForNormalize(event.getView())) {
-            return;
-        }
-        scheduleNormalize(player, interactDelayTicks());
-    }
-
-    @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
-    public void onInventoryClick(InventoryClickEvent event) {
-        if (!Config.NEXO_NORMALIZE_LEGACY_STACKS_AFTER_CONTAINER_CLICK.get()) {
-            return;
-        }
-        if (!(event.getWhoClicked() instanceof Player player)) {
-            return;
-        }
-        if (event.getView().getBottomInventory() != player.getInventory()) {
-            return;
-        }
-        if (!isContainerViewForNormalize(event.getView())) {
-            return;
-        }
-        scheduleNormalize(player, interactDelayTicks());
+        // Hard-disabled: see class javadoc.
     }
 
     @EventHandler(priority = EventPriority.MONITOR)
     public void onInventoryClose(InventoryCloseEvent event) {
-        if (!Config.NEXO_NORMALIZE_LEGACY_STACKS_ON_INVENTORY_CLOSE.get()) {
-            return;
-        }
-        HumanEntity viewer = event.getPlayer();
-        if (!(viewer instanceof Player player)) {
-            return;
-        }
-        UUID id = player.getUniqueId();
-        BukkitTask previous = this.pendingCloseNormalize.remove(id);
+        // Hard-disabled: /spawn and teleports close inventories and were turning keys into paper.
+        BukkitTask previous = this.pendingCloseNormalize.remove(event.getPlayer().getUniqueId());
         if (previous != null) {
             previous.cancel();
         }
-        long delay = interactDelayTicks();
-        BukkitTask[] slot = new BukkitTask[1];
-        slot[0] = Bukkit.getScheduler().runTaskLater(this.plugin, () -> {
-            this.pendingCloseNormalize.remove(id, slot[0]);
-            runNormalizeNow(player);
-        }, delay);
-        this.pendingCloseNormalize.put(id, slot[0]);
-    }
-
-    private static long interactDelayTicks() {
-        return Math.max(0L, Config.NEXO_NORMALIZE_LEGACY_STACKS_INTERACT_DELAY_TICKS.get().longValue());
     }
 
     /**

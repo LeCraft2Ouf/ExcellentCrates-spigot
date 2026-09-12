@@ -13,6 +13,7 @@ import org.bukkit.event.player.PlayerJoinEvent;
 import org.bukkit.inventory.*;
 import org.jetbrains.annotations.NotNull;
 import su.nightexpress.excellentcrates.CratesPlugin;
+import su.nightexpress.excellentcrates.hooks.NexoHook;
 import su.nightexpress.nightcore.manager.AbstractListener;
 
 import java.util.stream.Stream;
@@ -35,6 +36,9 @@ public class KeyListener extends AbstractListener<CratesPlugin> {
     @EventHandler(priority = EventPriority.LOW, ignoreCancelled = true)
     public void onKeyPlace(BlockPlaceEvent event) {
         ItemStack item = event.getItemInHand();
+        if (NexoHook.hasStoredItemContents(item)) {
+            return;
+        }
         if (this.manager.isKey(item)) {
             event.setCancelled(true);
         }
@@ -46,6 +50,9 @@ public class KeyListener extends AbstractListener<CratesPlugin> {
         if (event.useInteractedBlock() == Event.Result.DENY) return;
 
         ItemStack item = event.getItem();
+        if (item != null && NexoHook.hasStoredItemContents(item)) {
+            return;
+        }
         if (item != null && this.manager.isKey(item)) {
             Player player = event.getPlayer();
             Block clickedBlock = event.getClickedBlock();

@@ -1,6 +1,10 @@
 package su.nightexpress.excellentcrates.hooks;
 
+import org.bukkit.Material;
+import org.bukkit.NamespacedKey;
 import org.bukkit.inventory.ItemStack;
+import org.bukkit.inventory.meta.ItemMeta;
+import org.bukkit.persistence.PersistentDataType;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 import su.nightexpress.nightcore.util.ItemNbt;
@@ -154,7 +158,10 @@ public final class NexoHook {
     }
 
     /**
-     * Id read from Nexo API when possible, otherwise parsed from serialized item tag ({@link ItemNbt#getTagString}).
+     * Id read from Nexo API when possible, otherwise this stack's own {@code nexo:id}
+     * (PDC / SNBT). Nested items inside a shulker/bundle are ignored — otherwise a
+     * shulker containing a Nexo crate key is treated as that key (cannot place,
+     * and opening a crate can consume the whole shulker).
      */
     public static @NotNull Optional<String> resolveNexoRebuildId(@Nullable ItemStack stack) {
         if (stack == null || stack.getType().isAir()) {
@@ -164,12 +171,100 @@ public final class NexoHook {
         if (fromApi != null) {
             return Optional.of(fromApi);
         }
+        String fromOwnPdc = readOwnNexoId(stack);
+        if (fromOwnPdc != null) {
+            return Optional.of(fromOwnPdc);
+        }
+        // SNBT of a filled shulker includes nested {@code nexo:id} of the contents.
+        if (hasStoredItemContents(stack)) {
+            return Optional.empty();
+        }
         String tagStr = ItemNbt.getTagString(stack);
         if (tagStr == null || tagStr.isBlank()) {
             return Optional.empty();
         }
-        Matcher m = NEXO_ID_IN_SNBT.matcher(tagStr);
+        Matcher m = NEXO_ID_IN_SNBT.matcher(stripNestedStoredItems(tagStr));
         return m.find() ? Optional.of(m.group(1)) : Optional.empty();
+    }
+
+    /**
+     * Shulker / bundle / similar items whose NBT embeds other ItemStacks.
+     * A vanilla shulker is never a Nexo key; Nexo custom shulkers are still
+     * identified via {@link #reflectIdFromItem} above.
+     */
+    public static boolean hasStoredItemContents(@Nullable ItemStack stack) {
+        if (stack == null || stack.getType().isAir()) {
+            return false;
+        }
+        Material type = stack.getType();
+        String name = type.name();
+        return name.endsWith("SHULKER_BOX")
+            || name.endsWith("_BUNDLE")
+            || type == Material.BUNDLE
+            || type == Material.CROSSBOW
+            || type == Material.DECORATED_POT;
+    }
+
+    /** {@code nexo:id} on this stack only — not items stored inside it. */
+    private static @Nullable String readOwnNexoId(@NotNull ItemStack stack) {
+        if (!stack.hasItemMeta()) {
+            return null;
+        }
+        ItemMeta meta = stack.getItemMeta();
+        if (meta == null) {
+            return null;
+        }
+        for (NamespacedKey key : meta.getPersistentDataContainer().getKeys()) {
+            if (!"nexo".equalsIgnoreCase(key.getNamespace()) || !"id".equalsIgnoreCase(key.getKey())) {
+                continue;
+            }
+            try {
+                String value = meta.getPersistentDataContainer().get(key, PersistentDataType.STRING);
+                if (value != null && !value.isBlank()) {
+                    return value.trim();
+                }
+            } catch (@SuppressWarnings("unused") IllegalArgumentException ignored) {
+                return null;
+            }
+        }
+        return null;
+    }
+
+    /**
+     * Drops components that embed other items so a nested {@code nexo:id} cannot
+     * be mistaken for this stack's id.
+     */
+    static @NotNull String stripNestedStoredItems(@NotNull String tag) {
+        String out = tag;
+        out = stripNamedComponent(out, "minecraft:container");
+        out = stripNamedComponent(out, "minecraft:bundle_contents");
+        out = stripNamedComponent(out, "minecraft:charged_projectiles");
+        out = stripNamedComponent(out, "minecraft:container_loot");
+        out = stripNamedComponent(out, "BlockEntityTag");
+        return out;
+    }
+
+    private static @NotNull String stripNamedComponent(@NotNull String tag, @NotNull String componentName) {
+        String needle = "\"" + componentName + "\":";
+        int start = tag.indexOf(needle);
+        if (start < 0) {
+            needle = componentName + ":";
+            start = tag.indexOf(needle);
+            if (start < 0) {
+                return tag;
+            }
+        }
+        int valueEnd = findComponentValueEnd(tag, start + needle.length());
+        if (valueEnd <= start) {
+            return tag;
+        }
+        int removeEnd = valueEnd;
+        if (removeEnd < tag.length() && tag.charAt(removeEnd) == ',') {
+            removeEnd++;
+        } else if (start > 0 && tag.charAt(start - 1) == ',') {
+            start--;
+        }
+        return tag.substring(0, start) + tag.substring(removeEnd);
     }
 
     /**
@@ -208,13 +303,117 @@ public final class NexoHook {
                 return template.clone();
             }
         }
-        if (fromDisk != null && !fromDisk.getType().isAir()) {
-            fromDisk.setAmount(1);
-            ItemStack template = fromDisk.clone();
-            SINGLETON_TEMPLATE_CACHE.put(id, template);
-            return template.clone();
+        // Ne jamais réutiliser un template disque « papier nu » (sans CMD / item_model) :
+        // c'est exactement ce qui transformait les clés Nexo en papier vanilla.
+        if (fromDisk != null && !fromDisk.getType().isAir() && hasVisualModel(fromDisk)) {
+            Optional<String> diskId = resolveNexoRebuildId(fromDisk);
+            if (diskId.isPresent() && diskId.get().equalsIgnoreCase(id)) {
+                fromDisk.setAmount(1);
+                ItemStack template = fromDisk.clone();
+                SINGLETON_TEMPLATE_CACHE.put(id, template);
+                return template.clone();
+            }
         }
         return null;
+    }
+
+    /** True si le stack porte encore une signature visuelle Nexo (CMD et/ou item_model). */
+    public static boolean hasVisualModel(@Nullable ItemStack stack) {
+        if (stack == null || stack.getType().isAir()) {
+            return false;
+        }
+        // Paper Data Components (réflexion : compile Spigot, runtime Paper 1.21+)
+        if (hasPaperVisualComponents(stack)) {
+            return true;
+        }
+        try {
+            if (stack.hasItemMeta()) {
+                var meta = stack.getItemMeta();
+                if (meta != null) {
+                    if (meta.hasCustomModelData()) {
+                        return true;
+                    }
+                    // Paper: getAsString — Farmrun keys use CMD floats sans item_model
+                    try {
+                        var asString = meta.getClass().getMethod("getAsString").invoke(meta);
+                        if (asString instanceof String s
+                            && (s.contains("item_model") || s.contains("custom_model_data"))) {
+                            return true;
+                        }
+                    } catch (@SuppressWarnings("unused") ReflectiveOperationException ignored) {
+                        // Spigot pur
+                    }
+                }
+            }
+        } catch (@SuppressWarnings("unused") RuntimeException ignored) {
+            // ignore
+        }
+        String tag = ItemNbt.getTagString(stack);
+        if (tag != null && !tag.isBlank()) {
+            // CompoundTag.toString() peut omettre le préfixe minecraft:
+            if (tag.contains("custom_model_data") || tag.contains("item_model")) {
+                return true;
+            }
+        }
+        String signature = visualSignature(stack);
+        return signature != null && !signature.equals("|") && !signature.isBlank();
+    }
+
+    private static boolean hasPaperVisualComponents(@NotNull ItemStack stack) {
+        try {
+            Class<?> types = Class.forName("io.papermc.paper.datacomponent.DataComponentTypes");
+            Class<?> componentType = Class.forName("io.papermc.paper.datacomponent.DataComponentType");
+            Object itemModel = types.getField("ITEM_MODEL").get(null);
+            Object cmd = types.getField("CUSTOM_MODEL_DATA").get(null);
+            var hasData = ItemStack.class.getMethod("hasData", componentType);
+            if (Boolean.TRUE.equals(hasData.invoke(stack, itemModel))) {
+                return true;
+            }
+            if (Boolean.TRUE.equals(hasData.invoke(stack, cmd))) {
+                return true;
+            }
+            // hasData peut échouer selon le binding générique ; lire getData + floats (clés Farmrun = 1008f).
+            var getData = ItemStack.class.getMethod("getData", componentType);
+            Object cmdData = getData.invoke(stack, cmd);
+            if (cmdData != null) {
+                try {
+                    Object floats = cmdData.getClass().getMethod("floats").invoke(cmdData);
+                    if (floats instanceof java.util.Collection<?> c && !c.isEmpty()) {
+                        return true;
+                    }
+                } catch (@SuppressWarnings("unused") ReflectiveOperationException ignored) {
+                    return true;
+                }
+            }
+        } catch (@SuppressWarnings("unused") ReflectiveOperationException | RuntimeException e) {
+            return false;
+        }
+        return false;
+    }
+
+    /**
+     * Canon sûr pour réécrire un stack inventaire : même id Nexo, modèle présent,
+     * et uniquement pour réparer un stack qui a déjà perdu sa texture (jamais écraser une clé OK).
+     */
+    public static boolean isSafeRebuildCanon(@Nullable ItemStack canon, @Nullable ItemStack existing, @NotNull String expectedNexoId) {
+        if (canon == null || canon.getType().isAir() || existing == null || existing.getType().isAir()) {
+            return false;
+        }
+        if (canon.getType() != existing.getType()) {
+            return false;
+        }
+        Optional<String> canonId = resolveNexoRebuildId(canon);
+        if (canonId.isEmpty() || !canonId.get().equalsIgnoreCase(expectedNexoId)) {
+            return false;
+        }
+        if (!hasVisualModel(canon)) {
+            return false;
+        }
+        // Clé / item encore texturé : ne pas remplacer (évite papier au join via editMeta / mauvais template).
+        if (hasVisualModel(existing)) {
+            return false;
+        }
+        return true;
     }
 
     private static boolean isTemplateCompatible(@Nullable ItemStack template, @NotNull ItemStack fresh, @NotNull String expectedNexoId) {
@@ -244,9 +443,15 @@ public final class NexoHook {
         if (tag == null || tag.isBlank()) {
             return "";
         }
-        return componentSignature(tag, "minecraft:custom_model_data")
-            + "|"
-            + componentSignature(tag, "minecraft:item_model");
+        String cmd = componentSignature(tag, "minecraft:custom_model_data");
+        if (cmd.isEmpty()) {
+            cmd = componentSignature(tag, "custom_model_data");
+        }
+        String model = componentSignature(tag, "minecraft:item_model");
+        if (model.isEmpty()) {
+            model = componentSignature(tag, "item_model");
+        }
+        return cmd + "|" + model;
     }
 
     private static @NotNull String componentSignature(@NotNull String tag, @NotNull String componentName) {

@@ -12,6 +12,7 @@ import su.nightexpress.excellentcrates.config.Config;
 import su.nightexpress.excellentcrates.crate.cost.Cost;
 import su.nightexpress.excellentcrates.crate.impl.Crate;
 import su.nightexpress.excellentcrates.crate.impl.CrateSource;
+import su.nightexpress.excellentcrates.opening.selectable.SelectableOpening;
 import su.nightexpress.excellentcrates.opening.world.provider.DummyProvider;
 import su.nightexpress.nightcore.config.FileConfig;
 import su.nightexpress.nightcore.manager.AbstractManager;
@@ -23,8 +24,12 @@ import java.util.concurrent.ConcurrentHashMap;
 
 public class OpeningManager extends AbstractManager<CratesPlugin> {
 
+    // Blocks leftover click/drag packets after the crate GUI closes (lag / spam-click dupe).
+    private static final int POST_OPEN_INVENTORY_GUARD_TICKS = 20;
+
     private final Map<String, OpeningProvider> providerByIdMap;
     private final Map<UUID, Opening>           openingByPlayerMap;
+    private final Map<UUID, Integer>           inventoryGuardTicks;
 
     private final DummyProvider dummyProvider;
 
@@ -32,6 +37,7 @@ public class OpeningManager extends AbstractManager<CratesPlugin> {
         super(plugin);
         this.providerByIdMap = new HashMap<>();
         this.openingByPlayerMap = new ConcurrentHashMap<>();
+        this.inventoryGuardTicks = new ConcurrentHashMap<>();
         this.dummyProvider = new DummyProvider(plugin);
     }
 
@@ -50,6 +56,7 @@ public class OpeningManager extends AbstractManager<CratesPlugin> {
         this.getOpenings().forEach(Opening::stop);
         this.providerByIdMap.clear();
         this.openingByPlayerMap.clear();
+        this.inventoryGuardTicks.clear();
     }
 
     @NotNull
@@ -153,6 +160,7 @@ public class OpeningManager extends AbstractManager<CratesPlugin> {
 
     public void tickOpenings() {
         this.getOpenings().forEach(Opening::tick);
+        this.tickInventoryGuards();
     }
 
     public boolean isOpening(@NotNull Player player) {
@@ -168,7 +176,39 @@ public class OpeningManager extends AbstractManager<CratesPlugin> {
 
     @Nullable
     public Opening removeOpening(@NotNull Player player) {
-        return this.openingByPlayerMap.remove(player.getUniqueId());
+        Opening removed = this.openingByPlayerMap.remove(player.getUniqueId());
+        if (removed != null) {
+            this.guardInventory(player, POST_OPEN_INVENTORY_GUARD_TICKS);
+        }
+        return removed;
+    }
+
+    public void guardInventory(@NotNull Player player, int ticks) {
+        if (ticks <= 0) return;
+        this.inventoryGuardTicks.merge(player.getUniqueId(), ticks, Math::max);
+    }
+
+    public void clearInventoryGuard(@NotNull Player player) {
+        this.inventoryGuardTicks.remove(player.getUniqueId());
+    }
+
+    /**
+     * True while a non-selectable opening is running, or during the short post-open
+     * window that absorbs delayed click packets (spam-click + lag duplication).
+     */
+    public boolean isInventoryInteractionBlocked(@NotNull Player player) {
+        if (this.inventoryGuardTicks.getOrDefault(player.getUniqueId(), 0) > 0) {
+            return true;
+        }
+        Opening opening = this.getOpening(player);
+        return opening != null && !(opening instanceof SelectableOpening);
+    }
+
+    private void tickInventoryGuards() {
+        if (this.inventoryGuardTicks.isEmpty()) return;
+
+        this.inventoryGuardTicks.replaceAll((id, ticks) -> ticks - 1);
+        this.inventoryGuardTicks.values().removeIf(ticks -> ticks <= 0);
     }
 
     public boolean isOpeningAvailable(@NotNull Player player) {

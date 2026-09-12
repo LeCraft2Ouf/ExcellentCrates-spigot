@@ -121,7 +121,9 @@ public abstract class AbstractOpening implements Opening {
             globalData.setLatestOpener(this.player);
             globalData.setDirty(true);
 
+            this.player.setItemOnCursor(null);
             this.rewards.forEach(reward -> reward.give(this.player));
+            this.player.updateInventory();
 
             if (crate.isOpeningCooldownEnabled()) {
                 userData.addOpeningStreak(1);

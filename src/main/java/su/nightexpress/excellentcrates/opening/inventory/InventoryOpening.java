@@ -1,8 +1,8 @@
 package su.nightexpress.excellentcrates.opening.inventory;
 
 import org.bukkit.entity.Player;
+import org.bukkit.event.Event;
 import org.bukkit.event.inventory.InventoryClickEvent;
-import org.bukkit.event.inventory.InventoryType;
 import org.bukkit.inventory.Inventory;
 import org.bukkit.inventory.InventoryView;
 import org.jetbrains.annotations.NotNull;
@@ -58,10 +58,28 @@ public class InventoryOpening extends AbstractOpening {
     }
 
     public void onClick(@NotNull InventoryClickEvent event) {
-        Inventory clickedInv = event.getInventory();
+        event.setCancelled(true);
+        event.setResult(Event.Result.DENY);
+    }
 
-        if ((clickedInv.getType() != InventoryType.CRAFTING && clickedInv.getType() != InventoryType.CREATIVE) || !this.isSpinnersCompleted()) {
-            event.setCancelled(true);
+    /**
+     * Never leave a running opening without its GUI: players could then click their
+     * inventory while rewards were still pending, which duplicates items under lag.
+     */
+    public void handleInventoryClose() {
+        if (!this.isLaunched()) {
+            this.stop();
+            return;
+        }
+
+        if (this.isCompleted() || this.isSpinnersCompleted()) {
+            this.closeTicks = 0L;
+            this.stop();
+            return;
+        }
+
+        if (this.canSkip()) {
+            this.instaRoll();
         }
     }
 
@@ -101,6 +119,9 @@ public class InventoryOpening extends AbstractOpening {
     @Override
     protected void onStop() {
         this.getSpinners().forEach(Spinner::stop);
+
+        this.player.setItemOnCursor(null);
+        this.view.getTopInventory().clear();
 
         super.onStop();
 
